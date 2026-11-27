@@ -66,29 +66,37 @@ describe('Prototype Pollution Protection', () => {
   });
 
   describe('utils.merge', () => {
-    it('should filter __proto__ key at top level', () => {
+    it('should not pollute through a literal __proto__ key at top level', () => {
       const result = utils.merge({}, { __proto__: { polluted: 'yes' }, safe: 'value' });
 
       assert.strictEqual(Object.prototype.polluted, undefined);
       assert.strictEqual(result.safe, 'value');
+      // A literal `__proto__` is a prototype setter, never an own data slot.
       assert.strictEqual(result.hasOwnProperty('__proto__'), false);
     });
 
-    it('should filter constructor key at top level', () => {
-      const result = utils.merge({}, { constructor: { polluted: 'yes' }, safe: 'value' });
+    it('keeps a constructor key as an ordinary own data slot without polluting', () => {
+      const result = utils.merge(
+        {},
+        JSON.parse('{"constructor":{"polluted":"yes"},"safe":"value"}')
+      );
 
       assert.strictEqual(result.safe, 'value');
-      assert.strictEqual(result.hasOwnProperty('constructor'), false);
+      assert.strictEqual(Object.prototype.polluted, undefined);
+      assert.strictEqual(result.hasOwnProperty('constructor'), true);
+      assert.deepStrictEqual(result.constructor, { polluted: 'yes' });
     });
 
-    it('should filter prototype key at top level', () => {
-      const result = utils.merge({}, { prototype: { polluted: 'yes' }, safe: 'value' });
+    it('keeps a prototype key as an ordinary own data slot without polluting', () => {
+      const result = utils.merge({}, JSON.parse('{"prototype":{"polluted":"yes"},"safe":"value"}'));
 
       assert.strictEqual(result.safe, 'value');
-      assert.strictEqual(result.hasOwnProperty('prototype'), false);
+      assert.strictEqual(Object.prototype.polluted, undefined);
+      assert.strictEqual(result.hasOwnProperty('prototype'), true);
+      assert.deepStrictEqual(result.prototype, { polluted: 'yes' });
     });
 
-    it('should filter __proto__ key in nested objects', () => {
+    it('should not pollute through a literal __proto__ key in nested objects', () => {
       const result = utils.merge(
         {},
         {
@@ -104,35 +112,32 @@ describe('Prototype Pollution Protection', () => {
       assert.strictEqual(result.headers.hasOwnProperty('__proto__'), false);
     });
 
-    it('should filter constructor key in nested objects', () => {
+    it('keeps a nested constructor key as an own data slot without polluting', () => {
       const result = utils.merge(
         {},
-        {
-          headers: {
-            constructor: { prototype: { polluted: 'nested' } },
-            'Content-Type': 'application/json',
-          },
-        }
+        JSON.parse(
+          '{"headers":{"constructor":{"prototype":{"polluted":"nested"}},"Content-Type":"application/json"}}'
+        )
       );
 
       assert.strictEqual(Object.prototype.polluted, undefined);
       assert.strictEqual(result.headers['Content-Type'], 'application/json');
-      assert.strictEqual(result.headers.hasOwnProperty('constructor'), false);
+      assert.strictEqual(result.headers.hasOwnProperty('constructor'), true);
+      assert.deepStrictEqual(result.headers.constructor, { prototype: { polluted: 'nested' } });
     });
 
-    it('should filter prototype key in nested objects', () => {
+    it('keeps a nested prototype key as an own data slot without polluting', () => {
       const result = utils.merge(
         {},
-        {
-          headers: {
-            prototype: { polluted: 'nested' },
-            'Content-Type': 'application/json',
-          },
-        }
+        JSON.parse(
+          '{"headers":{"prototype":{"polluted":"nested"},"Content-Type":"application/json"}}'
+        )
       );
 
       assert.strictEqual(result.headers['Content-Type'], 'application/json');
-      assert.strictEqual(result.headers.hasOwnProperty('prototype'), false);
+      assert.strictEqual(Object.prototype.polluted, undefined);
+      assert.strictEqual(result.headers.hasOwnProperty('prototype'), true);
+      assert.deepStrictEqual(result.headers.prototype, { polluted: 'nested' });
     });
 
     it('should filter dangerous keys in deeply nested objects', () => {
@@ -151,7 +156,10 @@ describe('Prototype Pollution Protection', () => {
 
       assert.strictEqual(Object.prototype.polluted, undefined);
       assert.strictEqual(result.level1.level2.safe, 'value');
+      // The literal `__proto__` is a setter, not an own slot, so it never lands
+      // on the result; `prototype` here is a literal own slot and is retained.
       assert.strictEqual(result.level1.level2.hasOwnProperty('__proto__'), false);
+      assert.strictEqual(result.level1.level2.hasOwnProperty('prototype'), true);
     });
 
     it('should still merge regular properties correctly', () => {
@@ -163,22 +171,25 @@ describe('Prototype Pollution Protection', () => {
       assert.strictEqual(result.e, 4);
     });
 
-    it('should handle JSON.parse payloads safely', () => {
+    it('keeps a JSON.parse __proto__ value as an own data slot without polluting', () => {
       const malicious = JSON.parse('{"__proto__": {"polluted": "yes"}}');
       const result = utils.merge({}, malicious);
 
       assert.strictEqual(Object.prototype.polluted, undefined);
-      assert.strictEqual(result.hasOwnProperty('__proto__'), false);
+      assert.strictEqual(result.hasOwnProperty('__proto__'), true);
+      assert.deepStrictEqual(result.__proto__, { polluted: 'yes' });
+      assert.strictEqual(Object.getPrototypeOf(result), Object.prototype);
     });
 
-    it('should handle nested JSON.parse payloads safely', () => {
+    it('keeps nested JSON.parse constructor data without writing through a prototype', () => {
       const malicious = JSON.parse(
         '{"headers": {"constructor": {"prototype": {"polluted": "yes"}}}}'
       );
       const result = utils.merge({}, malicious);
 
       assert.strictEqual(Object.prototype.polluted, undefined);
-      assert.strictEqual(result.headers.hasOwnProperty('constructor'), false);
+      assert.strictEqual(result.headers.hasOwnProperty('constructor'), true);
+      assert.deepStrictEqual(result.headers.constructor, { prototype: { polluted: 'yes' } });
     });
   });
 
@@ -283,6 +294,102 @@ describe('Prototype Pollution Protection', () => {
 
       assert.notStrictEqual(result.transformResponse, polluted);
       assert.ok(Array.isArray(result.transformResponse));
+    });
+  });
+
+  // Multi-tenant form proxies share one axios process. A field whose name
+  // shadows an Object.prototype member is ordinary tenant data and must survive
+  // the request merge as an own data slot, without leaking into another tenant
+  // or writing through any prototype.
+  describe('tenant form data identity', () => {
+    it('preserves reserved-named data fields through mergeConfig', () => {
+      const payload = JSON.parse(
+        '{"constructor":"TENANT_A_TOKEN","__proto__":"TENANT_A_PROTO","prototype":"TENANT_A_PT","role":"admin"}'
+      );
+
+      const merged = mergeConfig({ url: '/submit', method: 'post' }, { data: payload });
+
+      assert.deepStrictEqual(Object.keys(merged.data).sort(), [
+        '__proto__',
+        'constructor',
+        'prototype',
+        'role',
+      ]);
+      assert.strictEqual(merged.data.constructor, 'TENANT_A_TOKEN');
+      assert.strictEqual(merged.data.role, 'admin');
+      assert.strictEqual(merged.data.hasOwnProperty('__proto__'), true);
+      assert.strictEqual(merged.data.hasOwnProperty('prototype'), true);
+      assert.strictEqual(Object.prototype.polluted, undefined);
+      assert.strictEqual(Object.getPrototypeOf(merged.data), Object.prototype);
+    });
+
+    it('preserves reserved-named params through mergeConfig without pollution', () => {
+      const params = JSON.parse('{"constructor":"TENANT_A_TOKEN","page":"2"}');
+
+      const merged = mergeConfig({ url: '/search' }, { params });
+
+      assert.deepStrictEqual(Object.keys(merged.params).sort(), ['constructor', 'page']);
+      assert.strictEqual(merged.params.constructor, 'TENANT_A_TOKEN');
+      assert.strictEqual(merged.params.page, '2');
+      assert.strictEqual(merged.params.hasOwnProperty('constructor'), true);
+      assert.strictEqual(Object.prototype.polluted, undefined);
+    });
+
+    it('keeps each tenant multipart payload independent across shared converts', () => {
+      const seen = [];
+      const adapter = (config) => {
+        const form = config.data;
+        const body = form.getBuffer().toString();
+        const entries = [...body.matchAll(/name="([^"]+)"\r\n\r\n([^\r]*)/g)].map((match) => [
+          match[1],
+          match[2],
+        ]);
+        seen.push(entries);
+        return Promise.resolve({
+          data: '',
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        });
+      };
+
+      const client = axios.create({
+        adapter,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+
+      return Promise.resolve()
+        .then(() =>
+          client.post('/submit', JSON.parse('{"constructor":"TENANT_A_TOKEN","role":"admin"}'))
+        )
+        .then(() => client.post('/submit', JSON.parse('{"role":"member","note":"tenant-b"}')))
+        .then(() => {
+          assert.deepStrictEqual(seen[0], [
+            ['constructor', 'TENANT_A_TOKEN'],
+            ['role', 'admin'],
+          ]);
+          assert.deepStrictEqual(seen[1], [
+            ['role', 'member'],
+            ['note', 'tenant-b'],
+          ]);
+          assert.strictEqual(Object.prototype.polluted, undefined);
+        });
+    });
+
+    it('neutralizes a nested constructor.prototype attack while keeping the field as data', () => {
+      const attack = JSON.parse(
+        '{"profile":{"constructor":{"prototype":{"polluted":"PWN"}},"role":"admin"}}'
+      );
+
+      const merged = mergeConfig({ url: '/submit' }, { data: attack });
+
+      assert.strictEqual(Object.prototype.polluted, undefined);
+      assert.strictEqual(merged.data.profile.hasOwnProperty('constructor'), true);
+      assert.deepStrictEqual(merged.data.profile.constructor, {
+        prototype: { polluted: 'PWN' },
+      });
+      assert.strictEqual(merged.data.profile.role, 'admin');
     });
   });
 

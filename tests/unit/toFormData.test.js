@@ -363,4 +363,49 @@ describe('helpers::toFormData', () => {
     assert.ok(!keys.some((key) => key.includes('type')));
     assert.ok(!keys.some((key) => key.includes('name')));
   });
+
+  it('keeps prototype-named own fields as ordinary form data per tenant', () => {
+    // Tenant payloads are typically parsed from JSON, so reserved names become
+    // real own enumerable data properties rather than prototype setters.
+    const tenantA = JSON.parse(
+      '{"constructor":"A_TOKEN","__proto__":"A_PROTO","prototype":"A_PROTOTYPE","role":"admin"}'
+    );
+    const formA = createRNFormDataSpy();
+    toFormData(tenantA, formA);
+
+    assert.deepStrictEqual(formA.calls, [
+      ['constructor', 'A_TOKEN'],
+      ['__proto__', 'A_PROTO'],
+      ['prototype', 'A_PROTOTYPE'],
+      ['role', 'admin'],
+    ]);
+
+    // A later tenant gets a brand-new form and must never inherit tenant A's
+    // identity/permission fields, even though the converter module is shared.
+    const tenantB = JSON.parse('{"role":"member","note":"hello"}');
+    const formB = createRNFormDataSpy();
+    toFormData(tenantB, formB);
+
+    assert.deepStrictEqual(formB.calls, [
+      ['role', 'member'],
+      ['note', 'hello'],
+    ]);
+
+    assert.strictEqual(Object.prototype.polluted, undefined);
+    assert.strictEqual(Object.getPrototypeOf({}), Object.prototype);
+  });
+
+  it('retains nested prototype-named own fields without polluting a prototype', () => {
+    const payload = JSON.parse(
+      '{"profile":{"constructor":{"prototype":{"polluted":"PWN"}},"role":"admin"}}'
+    );
+    const formData = createRNFormDataSpy();
+    toFormData(payload, formData);
+
+    assert.deepStrictEqual(formData.calls, [
+      ['profile[constructor][prototype][polluted]', 'PWN'],
+      ['profile[role]', 'admin'],
+    ]);
+    assert.strictEqual(Object.prototype.polluted, undefined);
+  });
 });

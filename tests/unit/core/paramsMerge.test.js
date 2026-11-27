@@ -93,11 +93,28 @@ describe('params merge', function () {
     assert.deepStrictEqual(merged[symbol], { a: 1, b: 2 });
   });
 
-  it('filters reserved merge keys at every object level', function () {
+  it('keeps reserved-named params as own data slots at every object level', function () {
     const params = JSON.parse(
       '{"nested":{"__proto__":{"ignored":true},"constructor":"ignored","prototype":"ignored","kept":1}}'
     );
-    assert.deepStrictEqual(mergeConfig({}, { params }).params, { nested: { kept: 1 } });
+    const merged = mergeConfig({}, { params }).params;
+    assert.deepStrictEqual(Object.keys(merged.nested).sort(), [
+      '__proto__',
+      'constructor',
+      'kept',
+      'prototype',
+    ]);
+    assert.deepStrictEqual(merged.nested.__proto__, { ignored: true });
+    assert.strictEqual(merged.nested.constructor, 'ignored');
+    assert.strictEqual(merged.nested.prototype, 'ignored');
+    assert.strictEqual(merged.nested.kept, 1);
+    // The values stay on the object as ordinary own data; no prototype is
+    // touched and nothing leaks onto Object.prototype.
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(merged.nested, '__proto__'), true);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(merged.nested, 'constructor'), true);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(merged.nested, 'prototype'), true);
+    assert.strictEqual(Object.prototype.ignored, undefined);
+    assert.strictEqual(Object.getPrototypeOf(merged.nested), Object.prototype);
   });
 
   it('merges and validates string-keyed params without symbol reflection', function () {
