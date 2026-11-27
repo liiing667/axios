@@ -4385,6 +4385,90 @@ describe('supports http with nodejs', () => {
       );
     });
 
+    it('does not share a tunneling agent between different origins behind the same proxy', () => {
+      const a = buildOptions();
+      const b = buildOptions();
+      b.hostname = b.host = 'other.example.com';
+
+      __setProxy(a, proxyConfig, 'https://example.com/');
+      __setProxy(b, proxyConfig, 'https://other.example.com/');
+
+      assert.ok(a.agent instanceof HttpsProxyAgent);
+      assert.ok(b.agent instanceof HttpsProxyAgent);
+      assert.notStrictEqual(
+        a.agent,
+        b.agent,
+        'a tunneling agent captured proxy trust for one origin and must not be reused for another'
+      );
+    });
+
+    it('does not reuse the initial origin tunneling agent on a cross-origin redirect', () => {
+      const initial = buildOptions();
+      __setProxy(initial, proxyConfig, 'https://example.com/');
+
+      const redirectOptions = {
+        ...buildOptions(),
+        hostname: 'other.example.com',
+        host: 'other.example.com',
+        agent: initial.agent,
+        agents: { https: initial.agent },
+      };
+      __setProxy(redirectOptions, proxyConfig, 'https://other.example.com/', true);
+
+      assert.ok(redirectOptions.agent instanceof HttpsProxyAgent);
+      assert.notStrictEqual(
+        redirectOptions.agent,
+        initial.agent,
+        'a redirect to a different origin must open its own tunnel identity'
+      );
+    });
+
+    it('recreates its tunneling agent after the configured agent is destroyed', () => {
+      const userAgent = new https.Agent({ rejectUnauthorized: false });
+      const before = buildOptions();
+      __setProxy(before, proxyConfig, 'https://example.com/', false, userAgent);
+      assert.ok(before.agent instanceof HttpsProxyAgent);
+
+      userAgent.destroy();
+      userAgent.options.ca = 'ca-after-restart';
+
+      const after = buildOptions();
+      __setProxy(after, proxyConfig, 'https://example.com/', false, userAgent);
+      assert.ok(after.agent instanceof HttpsProxyAgent);
+      assert.notStrictEqual(
+        after.agent,
+        before.agent,
+        'after a pool restart the tunnel must be rebuilt from the current agent options'
+      );
+      assert.strictEqual(
+        after.agent.proxy.ca,
+        'ca-after-restart',
+        'the rebuilt tunnel must use the proxy trust configured after the restart'
+      );
+    });
+
+    it('recreates its tunneling agent after https.globalAgent is replaced', () => {
+      const originalGlobalAgent = https.globalAgent;
+      try {
+        https.globalAgent = new https.Agent();
+        const before = buildOptions();
+        __setProxy(before, proxyConfig, 'https://example.com/');
+
+        https.globalAgent = new https.Agent();
+        const after = buildOptions();
+        __setProxy(after, proxyConfig, 'https://example.com/');
+
+        assert.ok(after.agent instanceof HttpsProxyAgent);
+        assert.notStrictEqual(
+          after.agent,
+          before.agent,
+          'a replacement global agent must start from a fresh tunnel cache'
+        );
+      } finally {
+        https.globalAgent = originalGlobalAgent;
+      }
+    });
+
     it('still tunnels through the proxy when a non-proxy httpsAgent is supplied', () => {
       const userAgent = new https.Agent({ rejectUnauthorized: false });
       const options = buildOptions();
