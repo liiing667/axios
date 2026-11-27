@@ -480,13 +480,64 @@ describe('helpers::shouldBypassProxy', () => {
       }
     });
 
-    it('should NOT bypass when an entry is a single numeric token (32-bit-int semantics)', () => {
+    it('should canonicalise a 1-part decimal entry as a 32-bit integer split into octets', () => {
       setNoProxy('127');
 
-      // Node URL parser treats 1-part as a 32-bit integer, giving `127` ->
-      // `0.0.0.127`. The helper intentionally rejects 1-part inputs as
-      // fail-safe so the policy falls through to non-bypass.
+      // Node URL parser treats a 1-part input as a 32-bit integer:
+      // `127` -> `0.0.0.127`. The entry must normalise the same way so the
+      // bypass policy matches the host Node actually connects to.
+      expect(shouldBypassProxy('http://0.0.0.127:7777/')).toBe(true);
+      expect(shouldBypassProxy('http://127:7777/')).toBe(true);
+      // It is not the dotted-decimal loopback address.
       expect(shouldBypassProxy('http://127.0.0.1:7777/')).toBe(false);
+    });
+
+    it('should canonicalise a 1-part hex or octal entry against a canonical request', () => {
+      // Alternate spellings of 192.168.1.5 must still trigger the bypass;
+      // otherwise an internal host listed in NO_PROXY is leaked to the proxy.
+      for (const entry of ['0xc0a80105', '0xC0A80105', '3232235781', '030052000405']) {
+        setNoProxy(entry);
+
+        expect(shouldBypassProxy('http://192.168.1.5/')).toBe(true);
+        expect(shouldBypassProxy('http://192.168.1.6/')).toBe(false);
+      }
+
+      setNoProxy('0x7f000001');
+      expect(shouldBypassProxy('http://127.0.0.1/')).toBe(true);
+    });
+
+    it('should match a canonical entry against a 1-part hex, octal, or decimal request host', () => {
+      setNoProxy('192.168.1.5');
+
+      for (const request of [
+        'http://0xc0a80105/',
+        'http://3232235781/',
+        'http://030052000405/'
+      ]) {
+        expect(shouldBypassProxy(request)).toBe(true);
+      }
+    });
+
+    it('should fail closed for a 1-part entry outside the 32-bit range or in a rejected form', () => {
+      for (const entry of ['4294967296', '0x100000000', '040000000000', '08', '09']) {
+        setNoProxy(entry);
+
+        // The helper cannot canonicalise these (Node's URL parser also rejects
+        // the host forms), so the entry never matches and the request is not
+        // bypassed on a false positive.
+        expect(shouldBypassProxy('http://192.168.1.5/')).toBe(false);
+      }
+    });
+
+    it('should match a CIDR entry whose base is a 1-part numeric spelling', () => {
+      // 0xc0a80000 is the 32-bit integer form of the 192.168.0.0 network.
+      setNoProxy('0xc0a80000/16');
+
+      expect(shouldBypassProxy('http://192.168.1.5/')).toBe(true);
+      expect(shouldBypassProxy('http://192.169.1.5/')).toBe(false);
+
+      setNoProxy('3232235520/16');
+      expect(shouldBypassProxy('http://192.168.255.255/')).toBe(true);
     });
 
     it('should preserve explicit ports across octal normalisation', () => {
@@ -540,12 +591,12 @@ describe('helpers::shouldBypassProxy', () => {
       expect(shouldBypassProxy('http://127.65535/')).toBe(true);
     });
 
-    it('should NOT bypass when a 1-part hex entry cannot be canonicalised (preserves the deliberate 1-part rejection)', () => {
-      // Node parses 0x7f as 0.0.0.127 (1-part → 32-bit split), but the helper
-      // intentionally rejects 1-part inputs to keep behaviour predictable. The
-      // entry stays as 0x7f; the comparison falls through to non-bypass.
+    it('should canonicalise a 1-part hex entry to the same host Node parses', () => {
+      // Node parses 0x7f as 0.0.0.127 (1-part → 32-bit split); the entry must
+      // normalise identically instead of staying as the literal `0x7f` string.
       setNoProxy('0x7f');
 
+      expect(shouldBypassProxy('http://0.0.0.127:7777/')).toBe(true);
       expect(shouldBypassProxy('http://127.0.0.127:7777/')).toBe(false);
     });
 
