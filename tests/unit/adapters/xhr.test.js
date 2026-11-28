@@ -398,3 +398,77 @@ describe('xhr adapter progress listener cleanup', () => {
     }
   );
 });
+
+describe('xhr adapter response header normalization', () => {
+  class HeaderStubXMLHttpRequest extends StubXMLHttpRequest {
+    constructor(rawResponseHeaders) {
+      super();
+      this._rawResponseHeaders = rawResponseHeaders;
+    }
+
+    getAllResponseHeaders() {
+      return this._rawResponseHeaders;
+    }
+
+    send() {
+      this.respondWith({ status: 200, responseText: 'ok' });
+    }
+  }
+
+  async function importAxiosWithStub(rawResponseHeaders) {
+    vi.resetModules();
+    vi.stubGlobal('window', { location: { href: 'http://localhost/index.html' } });
+    vi.stubGlobal('document', { cookie: '' });
+    vi.stubGlobal(
+      'XMLHttpRequest',
+      class extends HeaderStubXMLHttpRequest {
+        constructor() {
+          super(rawResponseHeaders);
+        }
+      }
+    );
+    const { default: axios } = await import('../../../index.js');
+    return axios;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('keeps method-homonymous headers as data and the authorization identity authoritative', async () => {
+    const rawHeaders = [
+      'Set: shadow-set',
+      'Get: shadow-get',
+      'Has: shadow-has',
+      'Delete: shadow-delete',
+      'Normalize: shadow-normalize',
+      'Authorization: Bearer victim-identity',
+    ].join('\n');
+    const axios = await importAxiosWithStub(rawHeaders);
+
+    const response = await axios.get('data.json', { adapter: 'xhr' });
+    const { headers } = response;
+
+    expect(headers.get('authorization')).toBe('Bearer victim-identity');
+    expect(headers.get('set')).toBe('shadow-set');
+    expect(headers.get('get')).toBe('shadow-get');
+    expect(typeof headers.set).toBe('function');
+    expect(typeof headers.get).toBe('function');
+    expect(Object.getPrototypeOf(headers)).toBe(axios.AxiosHeaders.prototype);
+
+    // The instance must remain usable for the response interceptor chain.
+    headers.set('x-after-response', 'works');
+    expect(headers.get('x-after-response')).toBe('works');
+  });
+
+  it('retains an empty first authorization value instead of a later attacker value', async () => {
+    const rawHeaders = ['Authorization:', 'Authorization: Bearer attacker'].join('\n');
+    const axios = await importAxiosWithStub(rawHeaders);
+
+    const response = await axios.get('data.json', { adapter: 'xhr' });
+
+    expect(response.headers.get('authorization')).toBe('');
+    expect(response.headers.has('authorization')).toBe(true);
+  });
+});
